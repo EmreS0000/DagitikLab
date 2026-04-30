@@ -20,7 +20,10 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Map;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -49,11 +52,15 @@ import java.util.concurrent.TimeUnit;
 @RequiredArgsConstructor
 public class OrderService {
 
+    private record CachedOrderResponse(OrderDto orderDto, long createdAtMs) {}
+
     private final OrderRepository    orderRepository;
     private final CustomerRepository customerRepository;
     private final ProductRepository  productRepository;
     private final InventoryService   inventoryService;
     private final AuditService       auditService;
+
+    private final ConcurrentMap<String, CachedOrderResponse> idempotencyCache = new ConcurrentHashMap<>();
 
     @Value("${shopwave.chaos.delay.enabled:false}")
     private boolean chaosDelayEnabled;
@@ -69,6 +76,12 @@ public class OrderService {
 
     @Value("${shopwave.timeout.order-placement-ms:5000}")
     private long orderPlacementTimeoutMs;
+
+    @Value("${shopwave.idempotency.enabled:false}")
+    private boolean idempotencyEnabled;
+
+    @Value("${shopwave.idempotency.ttl-seconds:300}")
+    private long idempotencyTtlSeconds;
 
     // ─── Queries ──────────────────────────────────────────────
 
@@ -101,10 +114,17 @@ public class OrderService {
      * Stok rezervasyonu ve sipariş kaydı atomik — ya hepsi, ya hiçbiri.
      */
     @Transactional
-    public OrderDto placeOrder(PlaceOrderRequest req) {
+    public OrderDto placeOrder(PlaceOrderRequest req, String idempotencyKey) {
         // TODO LAB-5: X-Idempotency-Key kontrolü
         // TODO LAB-4: Timeout deadline — bu metot X ms'den uzun sürerse TimeoutException fırlat
         // TODO LAB-2: Chaos delay — yapay gecikme enjekte et
+        if (idempotencyEnabled && idempotencyKey != null && !idempotencyKey.isBlank()) {
+            OrderDto cached = getCachedOrder(idempotencyKey);
+            if (cached != null) {
+                return cached;
+            }
+        }
+
         long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(orderPlacementTimeoutMs);
 
         checkDeadline(deadlineNs, "placeOrder");
@@ -155,6 +175,10 @@ public class OrderService {
 
         log.info("Order placed ref={} customerId={} total={}",
                 order.getOrderRef(), customer.getId(), order.getTotalAmount());
+
+        if (idempotencyEnabled && idempotencyKey != null && !idempotencyKey.isBlank()) {
+            cacheOrder(idempotencyKey, toDto(order));
+        }
 
         return toDto(order);
     }
@@ -270,6 +294,26 @@ public class OrderService {
         }
 
         return ThreadLocalRandom.current().nextLong(chaosDelayJitterMs + 1);
+    }
+
+    private OrderDto getCachedOrder(String idempotencyKey) {
+        CachedOrderResponse cached = idempotencyCache.get(idempotencyKey);
+        if (cached == null) {
+            return null;
+        }
+
+        long ageMs = System.currentTimeMillis() - cached.createdAtMs();
+        long ttlMs = TimeUnit.SECONDS.toMillis(idempotencyTtlSeconds);
+        if (ageMs > ttlMs) {
+            idempotencyCache.remove(idempotencyKey);
+            return null;
+        }
+
+        return cached.orderDto();
+    }
+
+    private void cacheOrder(String idempotencyKey, OrderDto orderDto) {
+        idempotencyCache.put(idempotencyKey, new CachedOrderResponse(orderDto, System.currentTimeMillis()));
     }
 
     private void checkDeadline(long deadlineNs, String operation) {

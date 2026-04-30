@@ -5,9 +5,12 @@ import com.shopwave.dto.PlaceOrderRequest;
 import com.shopwave.service.OrderService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.UUID;
 import java.util.List;
 
 @RestController
@@ -16,6 +19,12 @@ import java.util.List;
 public class OrderController {
 
     private final OrderService orderService;
+
+    @Value("${shopwave.request-id.enabled:true}")
+    private boolean requestIdEnabled;
+
+    @Value("${shopwave.request-id.header-name:X-Request-Id}")
+    private String requestIdHeaderName;
 
     @GetMapping("/{id}")
     public OrderDto getById(@PathVariable Long id) {
@@ -34,9 +43,18 @@ public class OrderController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public OrderDto place(@Valid @RequestBody PlaceOrderRequest req) {
+    public ResponseEntity<OrderDto> place(
+            @RequestHeader(value = "X-Idempotency-Key", required = false) String idempotencyKey,
+            @RequestHeader(value = "X-Request-Id", required = false) String requestId,
+            @Valid @RequestBody PlaceOrderRequest req) {
         // TODO LAB-5: X-Idempotency-Key header'ını oku ve OrderService'e ilet
-        return orderService.placeOrder(req);
+        String effectiveRequestId = (requestId == null || requestId.isBlank()) ? UUID.randomUUID().toString() : requestId;
+        OrderDto created = orderService.placeOrder(req, idempotencyKey);
+        ResponseEntity.BodyBuilder builder = ResponseEntity.status(HttpStatus.CREATED);
+        if (requestIdEnabled) {
+            builder.header(requestIdHeaderName, effectiveRequestId);
+        }
+        return builder.body(created);
     }
 
     @PostMapping("/{id}/confirm")
