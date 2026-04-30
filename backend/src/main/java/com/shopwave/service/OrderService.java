@@ -13,14 +13,17 @@ import com.shopwave.repository.ProductRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 
 /**
  * OrderService — sipariş iş akışının kalbi.
@@ -64,6 +67,9 @@ public class OrderService {
     @Value("${shopwave.chaos.delay.target-operations:}")
     private String[] chaosDelayTargetOperations;
 
+    @Value("${shopwave.timeout.order-placement-ms:5000}")
+    private long orderPlacementTimeoutMs;
+
     // ─── Queries ──────────────────────────────────────────────
 
     @Transactional(readOnly = true)
@@ -99,7 +105,11 @@ public class OrderService {
         // TODO LAB-5: X-Idempotency-Key kontrolü
         // TODO LAB-4: Timeout deadline — bu metot X ms'den uzun sürerse TimeoutException fırlat
         // TODO LAB-2: Chaos delay — yapay gecikme enjekte et
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(orderPlacementTimeoutMs);
+
+        checkDeadline(deadlineNs, "placeOrder");
         maybeDelay("placeOrder");
+        checkDeadline(deadlineNs, "placeOrder");
         Customer customer = customerRepository.findById(req.getCustomerId())
                 .orElseThrow(() -> new NotFoundException("Customer not found: " + req.getCustomerId()));
 
@@ -113,6 +123,7 @@ public class OrderService {
 
         // Her sipariş kalemi için: ürünü bul, stok rezerve et, item ekle
         for (PlaceOrderRequest.OrderItemRequest itemReq : req.getItems()) {
+            checkDeadline(deadlineNs, "placeOrder");
             Product product = productRepository.findByIdWithLock(itemReq.getProductId())
                     .orElseThrow(() -> new NotFoundException("Product not found: " + itemReq.getProductId()));
 
@@ -133,8 +144,10 @@ public class OrderService {
             order.getItems().add(item);
         }
 
+        checkDeadline(deadlineNs, "placeOrder");
         order.recalculateTotal();
         orderRepository.save(order);
+        checkDeadline(deadlineNs, "placeOrder");
 
         auditService.log("ORDER_PLACED", "Order", order.getId(),
                 "ref=" + order.getOrderRef() + " total=" + order.getTotalAmount()
@@ -257,6 +270,19 @@ public class OrderService {
         }
 
         return ThreadLocalRandom.current().nextLong(chaosDelayJitterMs + 1);
+    }
+
+    private void checkDeadline(long deadlineNs, String operation) {
+        if (System.nanoTime() > deadlineNs) {
+            throw timeout(operation, orderPlacementTimeoutMs);
+        }
+    }
+
+    private ResponseStatusException timeout(String operation, long timeoutMs) {
+        return new ResponseStatusException(
+                HttpStatus.GATEWAY_TIMEOUT,
+                "%s exceeded deadline of %d ms".formatted(operation, timeoutMs)
+        );
     }
 
     OrderDto toDto(Order o) {

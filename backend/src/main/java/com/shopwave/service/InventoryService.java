@@ -7,12 +7,15 @@ import com.shopwave.repository.InventoryRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.Arrays;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 
 /**
  * InventoryService — stok rezervasyon ve güncelleme işlemleri.
@@ -47,6 +50,9 @@ public class InventoryService {
     @Value("${shopwave.chaos.delay.target-operations:}")
     private String[] chaosDelayTargetOperations;
 
+    @Value("${shopwave.timeout.stock-reservation-ms:2000}")
+    private long stockReservationTimeoutMs;
+
     // ─── Queries ──────────────────────────────────────────────
 
     @Transactional(readOnly = true)
@@ -74,7 +80,11 @@ public class InventoryService {
     @Transactional
     public void reserve(Long productId, int quantity) {
         // TODO LAB-2: yapay gecikme ekle (chaos delay) → race condition gözlemle
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(stockReservationTimeoutMs);
+
+        checkDeadline(deadlineNs, "reserveStock");
         maybeDelay("reserveStock");
+        checkDeadline(deadlineNs, "reserveStock");
         Inventory inv = inventoryRepository.findByProductIdWithLock(productId)
                 .orElseThrow(() -> new NotFoundException("Inventory not found: " + productId));
 
@@ -84,6 +94,7 @@ public class InventoryService {
 
         inv.reserve(quantity);
         inventoryRepository.save(inv);
+        checkDeadline(deadlineNs, "reserveStock");
 
         auditService.log("STOCK_RESERVED", "Inventory", productId,
                 "qty=" + quantity + " remaining=" + inv.availableQuantity());
@@ -163,5 +174,18 @@ public class InventoryService {
         }
 
         return ThreadLocalRandom.current().nextLong(chaosDelayJitterMs + 1);
+    }
+
+    private void checkDeadline(long deadlineNs, String operation) {
+        if (System.nanoTime() > deadlineNs) {
+            throw timeout(operation, stockReservationTimeoutMs);
+        }
+    }
+
+    private ResponseStatusException timeout(String operation, long timeoutMs) {
+        return new ResponseStatusException(
+                HttpStatus.GATEWAY_TIMEOUT,
+                "%s exceeded deadline of %d ms".formatted(operation, timeoutMs)
+        );
     }
 }
