@@ -115,12 +115,14 @@ public class OrderService {
      */
     @Transactional
     public OrderDto placeOrder(PlaceOrderRequest req, String idempotencyKey) {
+        log.info("[placeOrder] idempotencyEnabled={} idempotencyKey={}", idempotencyEnabled, idempotencyKey);
         // TODO LAB-5: X-Idempotency-Key kontrolü
         // TODO LAB-4: Timeout deadline — bu metot X ms'den uzun sürerse TimeoutException fırlat
         // TODO LAB-2: Chaos delay — yapay gecikme enjekte et
         if (idempotencyEnabled && idempotencyKey != null && !idempotencyKey.isBlank()) {
             OrderDto cached = getCachedOrder(idempotencyKey);
             if (cached != null) {
+                log.info("[placeOrder] Cache hit! Returning cached orderRef={}", cached.getOrderRef());
                 return cached;
             }
         }
@@ -262,11 +264,17 @@ public class OrderService {
     }
 
     private void maybeDelay(String operation) {
-        if (!chaosDelayEnabled || !targetsOperation(operation)) {
+        if (!chaosDelayEnabled) {
+            log.debug("[maybeDelay] Chaos delay disabled");
+            return;
+        }
+        if (!targetsOperation(operation)) {
+            log.debug("[maybeDelay] Operation '{}' not in target list", operation);
             return;
         }
 
         long delayMs = chaosDelayFixedMs + randomJitterMs();
+        log.info("[maybeDelay] Injecting {} ms delay for operation '{}'", delayMs, operation);
         if (delayMs <= 0) {
             return;
         }
@@ -297,14 +305,18 @@ public class OrderService {
     }
 
     private OrderDto getCachedOrder(String idempotencyKey) {
+        log.info("[getCachedOrder] Checking cache for key={}", idempotencyKey);
         CachedOrderResponse cached = idempotencyCache.get(idempotencyKey);
         if (cached == null) {
+            log.info("[getCachedOrder] No cache entry found");
             return null;
         }
 
         long ageMs = System.currentTimeMillis() - cached.createdAtMs();
         long ttlMs = TimeUnit.SECONDS.toMillis(idempotencyTtlSeconds);
+        log.info("[getCachedOrder] Cache entry found. ageMs={} ttlMs={}", ageMs, ttlMs);
         if (ageMs > ttlMs) {
+            log.info("[getCachedOrder] Cache expired, removing entry");
             idempotencyCache.remove(idempotencyKey);
             return null;
         }
@@ -313,6 +325,7 @@ public class OrderService {
     }
 
     private void cacheOrder(String idempotencyKey, OrderDto orderDto) {
+        log.info("[cacheOrder] Caching orderRef={} with key={}", orderDto.getOrderRef(), idempotencyKey);
         idempotencyCache.put(idempotencyKey, new CachedOrderResponse(orderDto, System.currentTimeMillis()));
     }
 

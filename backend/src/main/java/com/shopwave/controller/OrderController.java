@@ -12,7 +12,9 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.UUID;
 import java.util.List;
+import lombok.extern.slf4j.Slf4j;
 
+@Slf4j
 @RestController
 @RequestMapping("/api/v1/orders")
 @RequiredArgsConstructor
@@ -47,7 +49,7 @@ public class OrderController {
             @RequestHeader(value = "X-Idempotency-Key", required = false) String idempotencyKey,
             @RequestHeader(value = "X-Request-Id", required = false) String requestId,
             @Valid @RequestBody PlaceOrderRequest req) {
-        // TODO LAB-5: X-Idempotency-Key header'ını oku ve OrderService'e ilet
+        log.info("[POST /orders] idempotencyKey={} requestId={}", idempotencyKey, requestId);
         String effectiveRequestId = (requestId == null || requestId.isBlank()) ? UUID.randomUUID().toString() : requestId;
         OrderDto created = orderService.placeOrder(req, idempotencyKey);
         ResponseEntity.BodyBuilder builder = ResponseEntity.status(HttpStatus.CREATED);
